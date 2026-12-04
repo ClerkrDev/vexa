@@ -1,0 +1,110 @@
+# Clerkr's EU transcription server: one GPU host (AWS g6.xlarge, NVIDIA L4, eu-north-1).
+#
+#   https://$STT_DOMAIN/v1/audio/transcriptions        Whisper large-v3-turbo  (the bot's live text)
+#   https://$STT_DOMAIN/edda/v1/audio/transcriptions   Edda v0.2, Danish        (dictation, tests)
+#   https://$STT_DOMAIN/pass/v1/meeting-pass           the after-meeting pass   (pass/meeting_pass.py)
+#
+# The first two are Vexa's own transcription server (core/meetings/services/transcription,
+# faster-whisper behind an OpenAI-compatible API), one model each. The pass is Clerkr's:
+# it aligns a whole recording with the live speaker turns and routes each piece to Edda
+# (Danish, Norwegian, Swedish) or turbo (clear English). All on the same GPU.
+# Every request needs the token: `Authorization: Bearer $STT_TOKEN` or `X-API-Key`.
+# No audio reaches the disk: WAV (what the bot and Clerkr send) is decoded in memory, and
+# /tmp, where the server's ffmpeg fallback for other formats writes, is a RAM tmpfs.
+# README.md has the AWS set-up and the checks.
+
+x-transcription: &transcription
+  build:
+    context: ../..
+    dockerfile: core/meetings/services/transcription/Dockerfile
+  image: clerkr/transcription:local
+  volumes:
+    - models:/app/models
+  tmpfs:
+    - /tmp
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+  restart: unless-stopped
+  networks: [stt]
+
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    ports:
+      - "80:80"     # Let's Encrypt HTTP challenge, then redirect
+      - "443:443"
+    environment:
+      - STT_DOMAIN=${STT_DOMAIN:?set STT_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [turbo, edda, pass]
+    restart: unless-stopped
+    networks: [stt]
+
+  turbo:
+    <<: *transcription
+    environment:
+      - WORKER_ID=turbo
+      - MODEL_SIZE=large-v3-turbo
+      - DEVICE=cuda
+      - COMPUTE_TYPE=float16
+      - API_TOKEN=${STT_TOKEN:?set STT_TOKEN in .env}
+      - VAD_MIN_SILENCE_DURATION_MS=80
+
+  edda:
+    <<: *transcription
+    environment:
+      - WORKER_ID=edda
+      - MODEL_SIZE=/app/models/edda-v0.2-ct2
+      - DEVICE=cuda
+      - COMPUTE_TYPE=float16
+      - API_TOKEN=${STT_TOKEN:?set STT_TOKEN in .env}
+      # Measured 4 Dec on 40 dev-meeting pieces against the comparison's Edda run: with
+      # Vexa's defaults 25.7 % of words differ (2 empty pieces); timestamps off 10.7 %;
+      # also without the repetition settings 4.7 %.
+      - WITHOUT_TIMESTAMPS=true
+      - REPETITION_PENALTY=1.0
+      - NO_REPEAT_NGRAM_SIZE=0
+    depends_on:
+      edda-model:
+        condition: service_completed_successfully
+
+  pass:
+    <<: *transcription
+    command: ["python", "/clerkr/meeting_pass.py"]
+    environment:
+      - DEVICE=cuda
+      - COMPUTE_TYPE=float16
+      - API_TOKEN=${STT_TOKEN:?set STT_TOKEN in .env}
+      - MODELS_DIR=/app/models
+      - EDDA_PATH=/app/models/edda-v0.2-ct2
+    volumes:
+      - models:/app/models
+      - ./pass:/clerkr:ro
+    depends_on:
+      edda-model:
+        condition: service_completed_successfully
+
+  # One-shot: converts Edda v0.2 to the faster-whisper format into the models
+  # volume on first start; a no-op once the model is there.
+  edda-model:
+    image: python:3.12-slim
+    command: ["sh", "/convert/edda-convert.sh"]
+    volumes:
+      - models:/models
+      - ./edda-convert.sh:/convert/edda-convert.sh:ro
+    restart: "no"
+    networks: [stt]
+
+volumes:
+  models:
+  caddy-data:
+
+networks:
+  stt:
