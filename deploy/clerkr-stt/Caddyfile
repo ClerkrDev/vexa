@@ -1,0 +1,28 @@
+# TLS by Let's Encrypt for $STT_DOMAIN. /pass/... goes to the meeting pass and /edda/...
+# to the Edda worker, each with the prefix removed; everything else to the Whisper turbo
+# worker (the bot's live text). Every service checks the token itself.
+{$STT_DOMAIN} {
+	# A whole recording: Vexa's WebM/Opus is about 45 MB per hour.
+	handle_path /pass/* {
+		request_body {
+			max_size 300MB
+		}
+		reverse_proxy pass:8000
+	}
+	handle_path /edda/* {
+		request_body {
+			max_size 50MB
+		}
+		reverse_proxy edda:8000
+	}
+	handle {
+		request_body {
+			max_size 50MB
+		}
+		reverse_proxy turbo:8000
+	}
+	log {
+		output stdout
+		format console
+	}
+}

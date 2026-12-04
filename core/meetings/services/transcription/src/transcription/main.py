@@ -97,6 +97,11 @@ VAD_MAX_SPEECH_DURATION_S = _env_float("VAD_MAX_SPEECH_DURATION_S", 15.0)  # max
 
 # Temperature fallback chain
 USE_TEMPERATURE_FALLBACK = _env_bool("USE_TEMPERATURE_FALLBACK", False)
+# Clerkr (3 Dec 2026): a model fine-tuned without timestamp tokens (Edda v0.2, the Danish
+# Whisper-turbo fine-tune) decodes best when it is not asked to predict them. Off by default,
+# so the stock Whisper workers are unchanged. Word timestamps, when a request asks for them,
+# still come from faster-whisper's own alignment and keep timestamps on.
+WITHOUT_TIMESTAMPS = _env_bool("WITHOUT_TIMESTAMPS", False)
 TEMPERATURE_FALLBACK_CHAIN = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
 
 def _looks_like_silence(segments: List[Dict[str, Any]]) -> bool:
@@ -548,6 +553,7 @@ async def transcribe_audio(
                             "max_speech_duration_s": req_max_speech,
                         },
                         word_timestamps=want_word_timestamps,
+                        without_timestamps=WITHOUT_TIMESTAMPS and not want_word_timestamps,
                     )
 
                 segments_list, info = await asyncio.get_event_loop().run_in_executor(
